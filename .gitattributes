@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+dist/index.html linguist-generated
+docs/index.html linguist-generated
