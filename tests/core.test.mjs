@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pack, parseHex, toHex, rgbToHsv, hsvToRgb } from '../src/core/color.js';
+import { pack, parseHex, toHex, rgbToHsv, hsvToRgb, svToTriangle, triangleToSv } from '../src/core/color.js';
 import { composite, BLEND_MODES } from '../src/core/blend.js';
 import * as S from '../src/core/state.js';
 import * as O from '../src/core/ops.js';
@@ -38,6 +38,36 @@ test('색 변환', () => {
     const { h, s, v } = rgbToHsv(r, g, b);
     assert.deepEqual(hsvToRgb(h, s, v), { r, g, b });
   }
+});
+
+test('컬러 서클의 삼각형', () => {
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} ≠ ${b}`);
+  // 꼭짓점: 순색은 오른쪽, 흰색은 왼쪽 위, 검정은 왼쪽 아래
+  const corners = [svToTriangle(1, 1), svToTriangle(0, 1), svToTriangle(0.7, 0)];
+  [[1, 0], [-0.5, -Math.sqrt(3) / 2], [-0.5, Math.sqrt(3) / 2]].forEach(([x, y], i) => {
+    near(corners[i].x, x, `꼭짓점 ${i} x`);
+    near(corners[i].y, y, `꼭짓점 ${i} y`);
+  });
+  for (let s = 0; s <= 1; s += 0.1) {
+    for (let v = 0.1; v <= 1; v += 0.1) {
+      const p = svToTriangle(s, v);
+      assert.ok(Math.hypot(p.x, p.y) <= 1 + 1e-9);
+      const back = triangleToSv(p.x, p.y);
+      near(back.s, s, '채도');
+      near(back.v, v, '명도');
+    }
+  }
+  assert.deepEqual(triangleToSv(-0.5, Math.sqrt(3) / 2), { s: null, v: 0 });
+  // 밖을 누르면 가장 가까운 변이나 꼭짓점의 색
+  assert.deepEqual(triangleToSv(5, 0), { s: 1, v: 1 });
+  assert.deepEqual(triangleToSv(-3, -4), { s: 0, v: 1 });
+  assert.deepEqual(triangleToSv(-3, 4), { s: null, v: 0 });
+  const gray = triangleToSv(-2, 0);
+  near(gray.s, 0, '왼쪽 변은 무채색');
+  near(gray.v, 0.5, '왼쪽 변의 가운데');
+  const deep = triangleToSv(1, Math.sqrt(3));
+  near(deep.s, 1, '오른쪽 아래 변은 채도가 가장 높다');
+  near(deep.v, 0.5, '오른쪽 아래 변의 가운데');
 });
 
 test('합성: 표준·반투명·클리핑', () => {

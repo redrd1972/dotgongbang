@@ -64,6 +64,36 @@ export function packedToHsv(c) {
   return rgbToHsv(c & 255, (c >>> 8) & 255, (c >>> 16) & 255);
 }
 
+// 컬러 서클의 삼각형. 중심이 (0, 0)이고 꼭짓점까지가 1이며 y는 아래로 커진다.
+// 오른쪽 꼭짓점이 순색, 왼쪽 위가 흰색, 왼쪽 아래가 검정이고 그 사이는 세 색을 섞은 색이다.
+const SIN60 = Math.sqrt(3) / 2;
+
+export function svToTriangle(s, v) {
+  const pure = s * v;
+  return { x: 1.5 * pure - 0.5, y: (1 - 2 * v + pure) * SIN60 };
+}
+
+/** 삼각형 밖이면 가장 가까운 변 위의 색으로 본다. 검정에서는 채도를 알 수 없어 s가 null이다. */
+export function triangleToSv(x, y) {
+  let pure = (x + 0.5) / 1.5;
+  let white = (1 - pure - y / SIN60) / 2;
+  if (pure < 0 || white < 0 || pure + white > 1) {
+    const corners = [[1, 0, 1, 0], [-0.5, -SIN60, 0, 1], [-0.5, SIN60, 0, 0]];
+    let best = Infinity;
+    corners.forEach(([ax, ay, ap, aw], i) => {
+      const [bx, by, bp, bw] = corners[(i + 1) % 3];
+      const t = clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / 3, 0, 1);
+      const d = Math.hypot(ax + (bx - ax) * t - x, ay + (by - ay) * t - y);
+      if (d >= best) return;
+      best = d;
+      pure = ap + (bp - ap) * t;
+      white = aw + (bw - aw) * t;
+    });
+  }
+  const v = clamp(pure + white, 0, 1);
+  return { s: v > 1e-6 ? clamp(pure / v, 0, 1) : null, v };
+}
+
 export function rgbToHsl(r, g, b) {
   r /= 255;
   g /= 255;

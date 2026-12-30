@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS = {
   onionNextColor: '#2fbf71',
   wheel: 'zoom',
   timelineThumbs: true,
+  wheelShape: 'square',
   transformMethod: 'rotsprite',
   text: {},
 };

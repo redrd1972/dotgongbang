@@ -36,6 +36,7 @@ export function viewCommands(app) {
     { id: 'onion-settings', label: '어니언 스킨 설정…', global: true, session: 'keep', run: () => onionDialog(app) },
     { id: 'palettes', label: '모든 팔레트 숨기기', key: 'Tab', global: true, session: 'keep', checked: () => app.layout.el.classList.contains('focus'), run: () => app.layout.el.classList.toggle('focus') },
     { id: 'theme', label: '밝은 화면 / 어두운 화면', icon: 'actual', global: true, session: 'keep', run: () => app.updateSettings({ theme: app.settings.theme === 'dark' ? 'light' : 'dark' }) },
+    { id: 'wheel-shape', label: '컬러 서클 사각형 / 삼각형', icon: 'wheel-triangle', global: true, session: 'keep', run: () => app.updateSettings({ wheelShape: app.settings.wheelShape === 'triangle' ? 'square' : 'triangle' }) },
     { id: 'layout-reset', label: '팔레트 배치를 처음으로', icon: 'reset', global: true, session: 'keep', run: () => app.layout.reset() },
     { id: 'settings', label: '환경 설정…', icon: 'gear', key: 'Ctrl+KeyK', global: true, session: 'keep', run: () => settingsDialog(app) },
     { id: 'shortcuts', label: '단축키 목록…', icon: 'info', key: 'F1', global: true, session: 'keep', run: () => shortcutsDialog(app) },

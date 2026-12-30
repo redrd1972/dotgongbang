@@ -1,7 +1,7 @@
 // 브라우저 점검을 한 번에: 묶은 파일을 화면 없는 엣지나 크롬으로 열어 tests/ui-smoke.js를 돌린다.
 //   npm run test:browser            (엣지, 없으면 크롬)
 //   npm run test:browser -- chrome
-//   npm run test:browser -- chrome 단축키   (한 부분만: 전체, 복구, 펜 입력, 단축키, 웹 버전)
+//   npm run test:browser -- chrome 단축키   (한 부분만: 전체, 복구, 펜 입력, 단축키, 컬러 서클, 웹 버전)
 
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -26,8 +26,8 @@ try {
   const page = join(browser.folder, 'test.html');
   writeFileSync(page, built.stdout);
   const { newContext } = browser;
-  const open = async (context) => {
-    const tab = await browser.open(pathToFileURL(page).href, context);
+  const open = async (context, size) => {
+    const tab = await browser.open(pathToFileURL(page).href, context, size);
     await until('프로그램', () => tab.evaluate('Boolean(window.dotgongbang && window.smoke)'));
     // 창 크기에 맞춰 화면이 자리를 잡을 때까지
     await tab.evaluate('new Promise((r) => { setTimeout(r, 500); requestAnimationFrame(() => requestAnimationFrame(r)); }).then(() => 1)');
@@ -223,6 +223,89 @@ try {
     return { ran: 0, strokes: 0, problems: bad.map((b) => `단축키 — ${b}`) };
   };
 
+  // 컬러 서클: 사각형과 삼각형 모두, 누른 자리에 보이는 색이 그대로 골라져야 한다.
+  const wheel = async () => {
+    const context = await newContext();
+    const size = { width: 1300, height: 960 };
+    const tab = await open(context, size);
+    const see = (expression) => tab.evaluate(`(() => { const app = dotgongbang; return (${expression}); })()`);
+    const bad = [];
+    const check = (ok, what) => ok || bad.push(what);
+    const frame = () => tab.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))');
+    const [cx, cy, half] = await see("((r) => [r.x + r.width / 2, r.y + r.height / 2, Math.min(r.width, r.height) / 2])(document.querySelector('.wheel-area canvas').getBoundingClientRect())");
+    const mouse = (type, x, y, buttons, pointerType = 'mouse') => tab.send('Input.dispatchMouseEvent', { type, x: cx + x, y: cy + y, button: 'left', buttons, clickCount: 1, pointerType, force: buttons ? 0.5 : 0 });
+    const click = async (x, y, pointerType) => {
+      await mouse('mousePressed', x, y, 1, pointerType);
+      await mouse('mouseReleased', x, y, 0, pointerType);
+      await frame();
+    };
+    const color = () => see('((c) => ({ h: c.h, s: c.s, v: c.v, rgb: [c.c & 255, (c.c >>> 8) & 255, (c.c >>> 16) & 255] }))(app.colors.main)');
+    const shown = (x, y) => see(`((c) => [...c.getContext('2d').getImageData(Math.round(c.width / 2 + ${x}), Math.round(c.height / 2 + ${y}), 1, 1).data])(document.querySelector('.wheel-area canvas'))`);
+    const button = "document.querySelector('.wheel-area .icon-btn')";
+    const pushButton = async () => {
+      const [x, y] = await see(`((r) => [r.x + r.width / 2 - ${cx}, r.y + r.height / 2 - ${cy}])(${button}.getBoundingClientRect())`);
+      await click(x, y);
+    };
+
+    for (const [shape, next] of [['square', '삼각형으로 바꾸기'], ['triangle', '사각형으로 바꾸기']]) {
+      if (shape === 'triangle') await pushButton();
+      check((await see('app.settings.wheelShape')) === shape && (await see(`${button}.title`)) === next, `${shape}: 단추로 바뀌지 않는다`);
+      const spots = [[0, 0], [0.15, 0.1], [0.25, -0.05], [-0.2, -0.35], [-0.3, 0.3], [-0.3, -0.05], [0.4, 0]];
+      for (const hue of [0, 75, 260]) {
+        // 손잡이가 가리지 않도록 색을 구석으로 치우고 보이는 색을 먼저 읽는다.
+        await tab.evaluate(`dotgongbang.setHsv(${hue}, 0, 0); 1`);
+        await frame();
+        const before = [];
+        for (const [x, y] of spots) before.push(await shown(x * half, y * half));
+        for (const [i, [x, y]] of spots.entries()) {
+          await click(x * half, y * half, i % 2 ? 'pen' : 'mouse');
+          const c = await color();
+          if (c.h !== hue || Math.max(...c.rgb.map((n, k) => Math.abs(n - before[i][k]))) > 6) bad.push(`${shape}: 색상 ${hue}, 자리 ${x},${y}에 보이는 색 ${before[i]}과 고른 색 ${c.rgb}(H ${c.h})이 다르다`);
+        }
+      }
+      // 끌다가 밖으로 나가면 가장자리의 색에 붙는다.
+      await mouse('mousePressed', 0, 0, 1);
+      await mouse('mouseMoved', -half * 3, 0, 1);
+      const left = await color();
+      check(left.s === 0 && left.v > 0.4 && left.v < 0.6, `${shape}: 왼쪽 밖으로 끌면 회색이어야 한다 ${JSON.stringify(left)}`);
+      await mouse('mouseMoved', half * 3, 0, 1);
+      const right = await color();
+      check(right.s === 1 && right.h === 260, `${shape}: 오른쪽 밖으로 끌면 채도가 가장 높아야 한다 ${JSON.stringify(right)}`);
+      await mouse('mouseReleased', half * 3, 0, 0);
+      // 고리는 색상만 바꾼다.
+      const { s, v } = await color();
+      await click(0, half * 0.88);
+      const turned = await color();
+      check(Math.abs(turned.h - 90) < 1 && turned.s === s && turned.v === v, `${shape}: 고리를 누르면 색상만 바뀌어야 한다 ${JSON.stringify(turned)}`);
+    }
+    // 모양과 고리 사이의 빈 곳은 아무 일도 하지 않는다.
+    const still = JSON.stringify(await color());
+    await click(half * 0.45, half * 0.45);
+    check(JSON.stringify(await color()) === still, '삼각형: 빈 곳을 눌렀는데 색이 바뀐다');
+    // 검정을 골라도 색상과 채도를 잃지 않는다.
+    await tab.evaluate('dotgongbang.setHsv(200, 0.6, 0.5); 1');
+    await mouse('mousePressed', 0, 0, 1);
+    const { s: kept } = await color();
+    await mouse('mouseMoved', -half * 2, half * 3.5, 1);
+    await mouse('mouseReleased', -half * 2, half * 3.5, 0);
+    const black = await color();
+    check(black.v === 0 && black.h === 200 && black.s === kept, `삼각형: 검정에서 색상과 채도를 잃는다 ${JSON.stringify(black)}`);
+
+    // 팔레트 메뉴에서도 고를 수 있고, 다시 열어도 그대로다.
+    const again = await open(context, size);
+    const menu = await again.evaluate(`(async () => {
+      const app = dotgongbang;
+      const out = [app.settings.wheelShape];
+      [...document.querySelectorAll('.slot-menu')].find((b) => b.parentElement.parentElement.contains(document.querySelector('.wheel-area'))).click();
+      const items = [...document.querySelectorAll('.menu [role^=menuitem], .menu button')];
+      items.find((b) => b.textContent.trim() === '사각형').click();
+      await new Promise((r) => setTimeout(r, 50));
+      return [...out, app.settings.wheelShape];
+    })()`);
+    check(JSON.stringify(menu) === '["triangle","square"]', `다시 열기와 팔레트 메뉴: ${JSON.stringify(menu)}`);
+    return { ran: 0, strokes: 0, problems: bad.map((b) => `컬러 서클 — ${b}`) };
+  };
+
   // 웹 버전: claude.ai처럼 주소가 다른 페이지 안에 갇혀 있을 때의 단축키와 저장
   const web = async () => {
     const downloads = {
@@ -306,15 +389,15 @@ try {
     took.push(`${name} ${((Date.now() - start) / 1000).toFixed(0)}초`);
     return result;
   };
-  // 창을 한꺼번에 너무 많이 띄우지 않도록 짧은 점검 둘은 이어서 한다.
+  // 창을 한꺼번에 너무 많이 띄우지 않도록 짧은 점검 셋은 이어서 한다.
   const pen = timed('펜 입력', input);
-  const results = await Promise.all([
+  const results = (await Promise.all([
     ...Array.from({ length: shards }, (_, shard) => timed(`전체${shard + 1}`, () => newContext().then(open).then((tab) => tab.evaluate(`smoke({ shard: ${shard}, shards: ${shards} })`)))),
     timed('복구', recovery),
     pen,
     timed('단축키', keys),
-    pen.then(() => timed('웹 버전', web)),
-  ]);
+    pen.then(() => timed('컬러 서클', wheel)).then(async (r) => [r, await timed('웹 버전', web)]),
+  ])).flat();
   const sum = (key) => results.reduce((n, r) => n + r[key], 0);
   const problems = results.flatMap((r) => r.problems);
   console.log(`${browser.name}: 명령 ${sum('ran')}번, 획 ${sum('strokes')}번, 창 ${shards}개, ${((Date.now() - start) / 1000).toFixed(1)}초 (${took.join(', ')})`);
