@@ -3,6 +3,7 @@
 import { checkbox, fill, h, iconButton, iconChoice, numberInput, select, setOn, slider } from '../dom.js';
 import { PARAMS } from '../../tools/defs.js';
 import { TEXT_FONTS, TextSession, TransformSession } from '../../tools/sessions.js';
+import { isFontFile } from '../../io/fonts.js';
 import { drawStrokePreview, hasStroke } from '../stroke-preview.js';
 import { inkColor } from './subtool.js';
 
@@ -88,10 +89,30 @@ function transformPanel(app, s) {
 }
 
 function textPanel(app, s) {
-  const fonts = TEXT_FONTS.includes(s.o.font) ? TEXT_FONTS : [s.o.font, ...TEXT_FONTS];
+  const { fonts } = app;
+  /** 넣은 글꼴을 위에, 컴퓨터의 글꼴을 아래에 둔다. */
+  const options = () => {
+    const own = fonts.list.map(({ id, name }) => ({ id, name }));
+    const { font } = s.o;
+    if (!fonts.has(font) && !TEXT_FONTS.includes(font)) own.unshift({ id: font, name: isFontFile(font) ? '글꼴을 불러오는 중…' : font });
+    return [...own, own.length ? null : undefined, ...TEXT_FONTS.map((f) => ({ id: f, name: f }))].filter((o) => o !== undefined);
+  };
+  const pick = select({ label: '글꼴', value: s.o.font, options: options(), onChange: (font) => s.set({ font }) });
+  const drop = iconButton('trash', '이 글꼴을 목록에서 빼기', () => {
+    const { name } = fonts.list.find((f) => f.id === s.o.font);
+    fonts.remove(s.o.font);
+    app.toast(`‘${name}’ 글꼴을 목록에서 뺐습니다. 글꼴 파일은 그대로 있습니다.`);
+  });
+  const update = () => {
+    pick.build(options());
+    pick.set(s.o.font);
+    drop.disabled = !fonts.has(s.o.font);
+  };
+  update();
   const el = h(
     'div.fields',
-    h('div.field', h('span.label', '글꼴'), select({ label: '글꼴', value: s.o.font, options: fonts.map((f) => ({ id: f, name: f })), onChange: (font) => s.set({ font }) }).el),
+    h('div.field', h('span.label', '글꼴'), pick.el),
+    h('div.field', h('button.btn.small.wide', { type: 'button', title: '.ttf .otf .woff .woff2', onclick: () => app.run('font-add') }, '글꼴 파일 추가…'), drop),
     slider({ label: '크기', value: s.o.size, min: 6, max: 96, onInput: (size) => s.set({ size }) }).el,
     checkbox({ label: '굵게', value: s.o.bold, onChange: (bold) => s.set({ bold }) }).el,
     checkbox({ label: '기울임', value: s.o.italic, onChange: (italic) => s.set({ italic }) }).el,
@@ -100,7 +121,7 @@ function textPanel(app, s) {
     slider({ label: '줄 간격', value: s.o.line, min: 80, max: 250, onInput: (line) => s.set({ line }) }).el,
     h('p.note', '캔버스 위 입력 칸에 글자를 쓰고, 글자를 끌어 자리를 옮깁니다. 색은 그리기 색을 따릅니다.'),
   );
-  return { el, update() {} };
+  return { el, update };
 }
 
 export function toolpropPalette(app) {

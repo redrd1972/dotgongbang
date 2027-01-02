@@ -14,6 +14,7 @@ import { layerCommands } from './commands/layer.js';
 import { selectCommands } from './commands/select.js';
 import { viewCommands } from './commands/view.js';
 import { Autosave } from './io/autosave.js';
+import { Fonts } from './io/fonts.js';
 import { prepareSaving } from './io/platform.js';
 import { CanvasView } from './ui/canvas-view.js';
 import { commandBar, docTabs, launcher, statusBar, welcome } from './ui/chrome.js';
@@ -98,6 +99,7 @@ function stepSize(dir) {
 
 // ── 화면 ─────────────────────────────────────────────────────────
 
+app.fonts = new Fonts(app);
 const view = new CanvasView(app);
 const viewport = h('div.stage', view.el, launcher(app), welcome(app));
 const palettes = Object.fromEntries(

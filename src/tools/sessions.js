@@ -6,6 +6,7 @@ import { prepareSource, transformImage } from '../core/transform.js';
 import { makeSelection } from '../core/selection.js';
 import { clamp, onNextFrame, rect, rectUnion } from '../core/util.js';
 import { editableTargets } from './move.js';
+import { isFontFile } from '../io/fonts.js';
 
 const DEG = 180 / Math.PI;
 
@@ -328,7 +329,22 @@ export class TextSession {
     // 누른 곳이 첫 줄의 가운데 높이가 되게 한다(pos는 글자의 밑선).
     this.pos = [x, y + Math.round(this.o.size * 0.4)];
     this.cel = null;
-    this.offColor = app.on('color', () => this.render());
+    this.checkFont();
+    const offs = [
+      app.on('color', () => this.render()),
+      app.on('fonts', () => {
+        this.checkFont();
+        this.render();
+        app.emit('session');
+      }),
+    ];
+    this.off = () => offs.forEach((off) => off());
+  }
+
+  /** 넣었던 글꼴 파일이 없어졌으면 처음 글꼴로 돌아간다. */
+  checkFont() {
+    const { fonts } = this.app;
+    if (isFontFile(this.o.font) && !fonts.loading && !fonts.has(this.o.font)) this.o = { ...this.o, font: TEXT_DEFAULTS.font };
   }
 
   set(patch) {
@@ -339,6 +355,10 @@ export class TextSession {
     }
     this.render();
     this.app.emit('session');
+  }
+
+  setFont(font) {
+    this.set({ font });
   }
 
   /** 글자를 안티에일리어싱 없이 픽셀로 바꾼다. */
@@ -360,18 +380,23 @@ export class TextSession {
     setup();
     const pad = Math.ceil(size / 2);
     const step = Math.max(1, Math.round((size * line) / 100));
-    const width = Math.ceil(Math.max(...lines.map((t) => g.measureText(t).width))) + pad * 2;
-    const height = step * lines.length + size + pad;
+    // 글꼴에 따라 글자가 제 칸 밖으로 나가기도 하므로, 실제로 칠해지는 만큼 자리를 둔다.
+    const boxes = lines.map((t) => g.measureText(t));
+    const most = (key, least) => Math.max(least, ...boxes.map((b) => Math.ceil(b[key] ?? 0) + 1));
+    const left = most('actualBoundingBoxLeft', pad);
+    const top = most('actualBoundingBoxAscent', size);
+    const width = left + Math.max(most('width', 0), most('actualBoundingBoxRight', 0)) + pad;
+    const height = top + step * (lines.length - 1) + most('actualBoundingBoxDescent', step) + pad;
     canvas.width = clamp(width, 1, 4096);
     canvas.height = clamp(height, 1, 4096);
     g = canvas.getContext('2d', { willReadFrequently: true });
     setup();
-    lines.forEach((t, i) => g.fillText(t, pad, size + i * step));
+    lines.forEach((t, i) => g.fillText(t, left, top + i * step));
     const data = g.getImageData(0, 0, canvas.width, canvas.height).data;
     const px = new Uint32Array(canvas.width * canvas.height);
     const color = this.app.paintColor || this.app.subColor;
     for (let i = 0; i < px.length; i++) if (data[i * 4 + 3] >= threshold) px[i] = color;
-    return trimCel(makeCel(this.pos[0] - pad, this.pos[1] - size, canvas.width, canvas.height, px));
+    return trimCel(makeCel(this.pos[0] - left, this.pos[1] - top, canvas.width, canvas.height, px));
   }
 
   build() {
@@ -402,7 +427,7 @@ export class TextSession {
   }
 
   close() {
-    this.offColor();
+    this.off();
     this.app.endSession(this);
   }
 

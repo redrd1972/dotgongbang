@@ -192,7 +192,7 @@ export const TOOL_GROUPS = [
   {
     id: 'text', name: '텍스트', key: 'KeyT', icon: 'text',
     subs: [
-      { id: 'text-dot', name: '도트 텍스트', kind: 'text', icon: 'text', params: {}, show: [], note: '캔버스를 클릭한 다음 글자를 입력하세요. 가장자리가 번지지 않는 도트 글자가 됩니다.' },
+      { id: 'text-dot', name: '도트 텍스트', kind: 'text', icon: 'text', params: {}, show: [], note: '캔버스를 클릭한 다음 글자를 입력하세요. 가장자리가 번지지 않는 도트 글자가 됩니다. 글꼴 파일(.ttf)을 창에 끌어다 놓으면 그 글꼴로 쓸 수 있습니다.' },
     ],
   },
 ];

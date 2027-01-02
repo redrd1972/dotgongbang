@@ -1,7 +1,7 @@
 // 브라우저 점검을 한 번에: 묶은 파일을 화면 없는 엣지나 크롬으로 열어 tests/ui-smoke.js를 돌린다.
 //   npm run test:browser            (엣지, 없으면 크롬)
 //   npm run test:browser -- chrome
-//   npm run test:browser -- chrome 단축키   (한 부분만: 전체, 복구, 펜 입력, 단축키, 컬러 서클, 웹 버전)
+//   npm run test:browser -- chrome 단축키   (한 부분만: 전체, 복구, 펜 입력, 단축키, 컬러 서클, 글꼴, 웹 버전)
 
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -10,6 +10,7 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openBrowser, until } from './headless.mjs';
+import { makeFont } from '../tests/make-font.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const built = spawnSync(process.execPath, ['tools/build.mjs', '--test'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -306,6 +307,63 @@ try {
     return { ran: 0, strokes: 0, problems: bad.map((b) => `컬러 서클 — ${b}`) };
   };
 
+  // 글꼴 파일: 넣은 글꼴의 도트가 그대로 찍히고, 다시 열어도 남아 있어야 한다.
+  const fonts = async () => {
+    const context = await newContext();
+    const size = { width: 1300, height: 960 };
+    const A = ['..####..', '.#....#.', '#......#', '#......#', '########', '#......#', '#......#', '#......#'];
+    const ga = ['####..#.', '...#..#.', '...#..#.', '..#...##', '..#...#.', '.#....#.', '#.....#.', '......#.'];
+    const other = A.map((row) => row.replace(/[.#]/g, (c) => (c === '#' ? '.' : '#')));
+    const base64 = (glyphs) => Buffer.from(makeFont(glyphs)).toString('base64');
+    const helpers = `
+      window.file = (name, text) => new File([Uint8Array.from(atob(text), (c) => c.charCodeAt(0))], name);
+      window.type = (text) => { const s = dotgongbang.session; s.set({ size: 8, bold: false, italic: false, threshold: 110, spacing: 0 }); s.set({ text }); return shape(); };
+      window.shape = () => { const c = dotgongbang.session.cel; return c?.w ? Array.from({ length: c.h }, (_, y) => Array.from({ length: c.w }, (_, x) => (c.px[y * c.w + x] ? '#' : '.')).join('')) : null; };
+      window.begin = () => { dotgongbang.selectTool('text'); dotgongbang.tools.text.down({ x: 20, y: 30 }); return new Promise((r) => setTimeout(r, 30)); };
+      window.list = () => [...document.querySelector('select[aria-label=글꼴]').options].map((o) => o.textContent);
+      window.chosen = () => document.querySelector('select[aria-label=글꼴]').selectedOptions[0].textContent;
+      window.toasts = []; dotgongbang.on('toast', (t) => toasts.push(t.kind ?? 'info')); 1`;
+    const bad = [];
+    const expect = async (tab, what, expression, want) => {
+      const got = JSON.stringify(await tab.evaluate(`(async () => (${expression}))()`));
+      if (got !== JSON.stringify(want)) bad.push(`${what}: ${got} (기대한 값 ${JSON.stringify(want)})`);
+    };
+    const both = A.map((row, y) => (row + ga[y]).slice(0, 16));
+    // 셀은 칠한 곳만 남기고 잘리므로 오른쪽 빈 줄을 뺀 모양과 견준다.
+    const trim = (rows) => rows.map((r) => r.slice(0, Math.max(...rows.map((q) => q.lastIndexOf('#'))) + 1));
+
+    const tab = await open(context, size);
+    await tab.evaluate(helpers);
+    await tab.evaluate('begin()');
+    await expect(tab, '처음에는 넣은 글꼴이 없다', "[chosen(), list().length, document.querySelector('.toolprop .icon-btn[title*=빼기]').disabled]", ['돋움', 11, true]);
+    await tab.evaluate("type('A가').length");
+    // 단추를 진짜로 누르고, 파일 고르는 창의 대답만 대신한다.
+    await tab.evaluate(`window.showOpenFilePicker = async () => [{ getFile: async () => file('시험 도트.ttf', '${base64({ A, 가: ga })}') }]; 1`);
+    const [x, y] = await tab.evaluate("((r) => [r.x + r.width / 2, r.y + r.height / 2])([...document.querySelectorAll('.toolprop button')].find((b) => b.textContent === '글꼴 파일 추가…').getBoundingClientRect())");
+    for (const [kind, buttons] of [['mousePressed', 1], ['mouseReleased', 0]]) await tab.send('Input.dispatchMouseEvent', { type: kind, x, y, button: 'left', buttons, clickCount: 1 });
+    await until('글꼴', () => tab.evaluate('dotgongbang.fonts.list.length === 1 && toasts.length > 0')).catch((e) => bad.push(e.message));
+    await expect(tab, '추가하면 바로 그 글꼴이 된다', '[chosen(), list().length, list()[0], dotgongbang.session.text]', ['시험 도트', 12, '시험 도트', 'A가']);
+    await expect(tab, '빼는 단추가 팔레트 안에 보인다', "((b, p) => !b.disabled && b.getBoundingClientRect().right <= p.getBoundingClientRect().right)(document.querySelector('.toolprop .icon-btn[title*=빼기]'), document.querySelector('.toolprop'))", true);
+    await expect(tab, '쓰던 글자가 글꼴의 도트 그대로 바뀐다', 'shape()', trim(both));
+    await expect(tab, '두 배 크기', "(dotgongbang.session.set({ size: 16 }), shape())", trim(both).flatMap((r) => { const wide = [...r].map((c) => c + c).join(''); return [wide, wide]; }));
+    await expect(tab, '글꼴이 아닌 파일은 알리고 그대로 둔다', "(toasts.length = 0, await dotgongbang.openFile(file('엉터리.ttf', btoa('hello'))), [toasts, list().length, chosen()])", [['error'], 12, '시험 도트']);
+    await expect(tab, '확정하면 레이어가 된다', "(type('A'), dotgongbang.session.commit(), [dotgongbang.session, dotgongbang.doc.layer.name, dotgongbang.doc.cel.w])", [null, 'A', 8]);
+
+    const again = await open(context, size);
+    await again.evaluate(helpers);
+    await again.evaluate('dotgongbang.fonts.ready.then(begin)');
+    await expect(again, '다시 열어도 남아 있다', "[chosen(), type('A가')]", ['시험 도트', trim(both)]);
+    await expect(again, '이름이 같은 파일은 바꿔 넣는다', `(await dotgongbang.openFile(file('시험 도트.ttf', '${base64({ A: other })}')), [list().length, type('A')])`, [12, other]);
+    await expect(again, '빼면 처음 글꼴로 돌아간다', "(document.querySelector('.toolprop .icon-btn[title*=빼기]').click(), await new Promise((r) => setTimeout(r, 300)), [chosen(), list().length])", ['돋움', 11]);
+    await expect(again, '글자를 쓰고 있지 않을 때 넣어도 된다', `(dotgongbang.session.cancel(), await dotgongbang.openFile(file('둘째.ttf', '${base64({ A })}')), await begin(), [chosen(), type('A')])`, ['둘째', A]);
+    await expect(again, '정리', "(await dotgongbang.fonts.remove(dotgongbang.session.o.font), dotgongbang.session.cancel(), 1)", 1);
+    const last = await open(context, size);
+    await last.evaluate(helpers);
+    await last.evaluate('dotgongbang.fonts.ready.then(begin)');
+    await expect(last, '뺀 글꼴은 다시 열어도 없다', '[chosen(), dotgongbang.fonts.list.length]', ['돋움', 0]);
+    return { ran: 0, strokes: 0, problems: bad.map((b) => `글꼴 — ${b}`) };
+  };
+
   // 웹 버전: claude.ai처럼 주소가 다른 페이지 안에 갇혀 있을 때의 단축키와 저장
   const web = async () => {
     const downloads = {
@@ -389,14 +447,14 @@ try {
     took.push(`${name} ${((Date.now() - start) / 1000).toFixed(0)}초`);
     return result;
   };
-  // 창을 한꺼번에 너무 많이 띄우지 않도록 짧은 점검 셋은 이어서 한다.
+  // 창을 한꺼번에 너무 많이 띄우지 않도록 짧은 점검 넷은 이어서 한다.
   const pen = timed('펜 입력', input);
   const results = (await Promise.all([
     ...Array.from({ length: shards }, (_, shard) => timed(`전체${shard + 1}`, () => newContext().then(open).then((tab) => tab.evaluate(`smoke({ shard: ${shard}, shards: ${shards} })`)))),
     timed('복구', recovery),
     pen,
     timed('단축키', keys),
-    pen.then(() => timed('컬러 서클', wheel)).then(async (r) => [r, await timed('웹 버전', web)]),
+    pen.then(async () => [await timed('컬러 서클', wheel), await timed('글꼴', fonts), await timed('웹 버전', web)]),
   ])).flat();
   const sum = (key) => results.reduce((n, r) => n + r[key], 0);
   const problems = results.flatMap((r) => r.problems);

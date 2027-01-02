@@ -6,7 +6,7 @@ import { menuBar } from './menu.js';
 const MENUS = [
   ['파일', [
     'file-new', 'file-open', 'file-recover', null, 'file-close', 'file-save', 'file-save-as', null,
-    ['가져오기', ['import-image', 'import-sheet']],
+    ['가져오기', ['import-image', 'import-sheet', null, 'font-add']],
     ['내보내기', ['export-png', 'export-gif', 'export-apng', 'export-sheet', 'export-frames']],
     null, 'settings', 'shortcut-settings',
   ]],

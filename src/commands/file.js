@@ -15,6 +15,7 @@ import { EXT, loadProject, saveProject } from '../io/project.js';
 import { loadAseprite } from '../io/aseprite.js';
 import { buildSheet, sheetJson, sliceSheet, upscale } from '../io/sheet.js';
 import { readFrames, readImage, stateFromFrames } from '../io/image.js';
+import { FONT_FILES } from '../io/fonts.js';
 import { SaveBlocked, pickFiles, saveFile } from '../io/platform.js';
 import { confirmDialog, openDialog } from '../ui/dialog.js';
 import { h } from '../ui/dom.js';
@@ -66,6 +67,15 @@ export function fileCommands(app) {
     return doc;
   };
 
+  /** 글꼴을 목록에 넣고 바로 그 글꼴로 바꾼다. 글자를 쓰는 중이면 쓰던 글자도 바뀐다. */
+  const addFont = async (file) => {
+    const name = file.name.replace(/\.[^.]+$/, '');
+    const { id, kept } = await app.fonts.add(name, await file.arrayBuffer());
+    if (app.session?.setFont) app.session.setFont(id);
+    else app.updateSettings({ text: { ...app.settings.text, font: id } });
+    app.toast(kept ? `텍스트 글꼴을 ‘${name}’(으)로 바꿨습니다.` : `텍스트 글꼴을 ‘${name}’(으)로 바꿨습니다. 저장 공간이 모자라 다음에 열 때는 다시 추가해야 합니다.`);
+  };
+
   app.openFile = (file, handle = null) =>
     guard(`‘${file.name}’을(를) 열지 못했습니다`, async () => {
       const ext = extOf(file.name);
@@ -73,6 +83,10 @@ export function fileCommands(app) {
       if (PALETTES.includes(ext)) {
         app.addSet(parsePalette(file.name, new Uint8Array(await file.arrayBuffer())));
         app.layout.show('colorset');
+        return null;
+      }
+      if (FONT_FILES.includes(ext)) {
+        await addFont(file);
         return null;
       }
       let doc;
@@ -293,7 +307,7 @@ export function fileCommands(app) {
     {
       id: 'file-open', label: '열기…', icon: 'open', key: 'Ctrl+KeyO', global: true, whileTyping: true,
       run: async () => {
-        for (const { file, handle } of await pickFiles({ accept: [...DOCS, ...PALETTES], description: '그림과 프로젝트' })) await app.openFile(file, handle);
+        for (const { file, handle } of await pickFiles({ accept: [...DOCS, ...PALETTES, ...FONT_FILES], description: '그림과 프로젝트' })) await app.openFile(file, handle);
       },
     },
     { id: 'sample', label: '예제 그림 열기', icon: 'film', global: true, run: () => app.addDoc(new Doc(slimeState(), { name: '통통 슬라임', label: '예제' })) },
@@ -322,6 +336,12 @@ export function fileCommands(app) {
           const state = { ...base, frames: base.frames.map((f) => ({ ...f, ms: o.ms })), layers: [{ ...base.layers[0], cels: cels.map((c) => (c.w ? c : null)) }] };
           app.addDoc(new Doc(state, { name: baseName(picked.file.name), label: '시트 가져오기' }));
         });
+      },
+    },
+    {
+      id: 'font-add', label: '텍스트 글꼴 파일…', icon: 'text', global: true, session: 'keep',
+      run: async () => {
+        for (const { file } of await pickFiles({ accept: FONT_FILES, description: '글꼴' })) await app.openFile(file);
       },
     },
     exporter('export', '내보내기…', null, { icon: 'export', key: 'Ctrl+Shift+KeyX' }),

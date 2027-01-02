@@ -74,6 +74,7 @@ hr { border: 0; border-top: 1px solid var(--line-soft); }
 .btn:hover { filter: brightness(1.08); }
 .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .btn.small { min-width: 0; height: 22px; padding: 0 7px; }
+.field > .btn.wide { flex: 1; }
 
 /* 입력 칸 */
 .num, .text, .select, textarea {

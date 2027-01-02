@@ -38,7 +38,7 @@ function sample({ frames = 4, w = 24, h = 20 } = {}) {
 const samePx = (a, b) => a.length === b.length && a.every((c, i) => c === b[i] || (!(c >>> 24) && !(b[i] >>> 24)));
 
 /** 대화상자·파일 선택을 여는 명령. 따로 점검한다. */
-const PICKERS = new Set(['file-open', 'import-image', 'import-sheet', 'palette-import', 'pick-images']);
+const PICKERS = new Set(['file-open', 'import-image', 'import-sheet', 'palette-import', 'pick-images', 'font-add']);
 
 async function closeDialogs(press = null) {
   for (let i = 0; i < 5; i++) {

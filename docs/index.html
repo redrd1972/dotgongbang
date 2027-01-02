@@ -84,6 +84,7 @@ hr { border: 0; border-top: 1px solid var(--line-soft); }
 .btn:hover { filter: brightness(1.08); }
 .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
 .btn.small { min-width: 0; height: 22px; padding: 0 7px; }
+.field > .btn.wide { flex: 1; }
 
 /* 입력 칸 */
 .num, .text, .select, textarea {
@@ -2310,7 +2311,7 @@ const TOOL_GROUPS = [
   {
     id: 'text', name: '텍스트', key: 'KeyT', icon: 'text',
     subs: [
-      { id: 'text-dot', name: '도트 텍스트', kind: 'text', icon: 'text', params: {}, show: [], note: '캔버스를 클릭한 다음 글자를 입력하세요. 가장자리가 번지지 않는 도트 글자가 됩니다.' },
+      { id: 'text-dot', name: '도트 텍스트', kind: 'text', icon: 'text', params: {}, show: [], note: '캔버스를 클릭한 다음 글자를 입력하세요. 가장자리가 번지지 않는 도트 글자가 됩니다. 글꼴 파일(.ttf)을 창에 끌어다 놓으면 그 글꼴로 쓸 수 있습니다.' },
     ],
   },
 ];
@@ -4797,6 +4798,108 @@ const layerName = (doc, id) => findLayer(doc.state, id)?.layer.name ?? '';
   return { layerAt, editableTargets, planMove, MoveTool, nudge, layerName };
 })();
 
+// ── src/io/fonts.js
+$["src/io/fonts.js"] = (() => {
+
+// 사용자가 넣은 글꼴 파일. 브라우저 저장소(IndexedDB)에 두었다가 다음에 열 때 다시 쓴다.
+
+const FONT_FILES = ['.ttf', '.otf', '.woff', '.woff2'];
+
+const DB = 'dotgongbang-fonts';
+const STORE = 'fonts';
+const PREFIX = 'file-';
+
+/** 설정에 적힌 글꼴이 컴퓨터의 글꼴이 아니라 넣은 파일인지 */
+const isFontFile = (font) => font.startsWith(PREFIX);
+
+function done(req) {
+  return new Promise((ok, fail) => {
+    req.onsuccess = () => ok(req.result);
+    req.onerror = () => fail(req.error);
+  });
+}
+
+async function store(mode, fn) {
+  const open = indexedDB.open(DB, 1);
+  open.onupgradeneeded = () => open.result.createObjectStore(STORE, { keyPath: 'id' });
+  const db = await done(open);
+  try {
+    const tx = db.transaction(STORE, mode);
+    // 용량이 모자라면 요청이 아니라 끝맺을 때 실패하기도 한다.
+    const end = new Promise((ok, fail) => {
+      tx.oncomplete = ok;
+      tx.onabort = () => fail(tx.error);
+    });
+    const [out] = await Promise.all([done(fn(tx.objectStore(STORE))), end]);
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+async function makeFace(id, data) {
+  try {
+    return await new FontFace(id, data).load();
+  } catch {
+    throw new Error('읽을 수 없는 글꼴 파일입니다.');
+  }
+}
+
+class Fonts {
+  constructor(app) {
+    this.app = app;
+    /** [{ id, name, face }] — id는 설정에 적는 이름이자 글꼴 이름(font-family) */
+    this.list = [];
+    this.loading = true;
+    this.ready = this.restore();
+  }
+
+  has(id) {
+    return this.list.some((f) => f.id === id);
+  }
+
+  async restore() {
+    const kept = await store('readonly', (s) => s.getAll()).catch(() => []);
+    await Promise.all(
+      kept.map(async ({ id, name, data }) => {
+        const face = await makeFace(id, data).catch(() => null);
+        if (face && !this.has(id)) this.put({ id, name, face });
+      }),
+    );
+    this.loading = false;
+    this.app.emit('fonts');
+  }
+
+  put(font) {
+    const old = this.list.find((f) => f.id === font.id);
+    if (old) document.fonts.delete(old.face);
+    document.fonts.add(font.face);
+    this.list = [...this.list.filter((f) => f !== old), font].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  }
+
+  /** 이름이 같은 글꼴이 있으면 새 파일로 바꾼다. kept: 다음에 열 때도 남아 있는지 */
+  async add(name, data) {
+    await this.ready;
+    const id = this.list.find((f) => f.name === name)?.id ?? `${PREFIX}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    this.put({ id, name, face: await makeFace(id, data) });
+    const kept = await store('readwrite', (s) => s.put({ id, name, data })).then(() => true, () => false);
+    this.app.emit('fonts');
+    return { id, kept };
+  }
+
+  async remove(id) {
+    const font = this.list.find((f) => f.id === id);
+    if (!font) return;
+    document.fonts.delete(font.face);
+    this.list = this.list.filter((f) => f !== font);
+    this.app.emit('fonts');
+    await store('readwrite', (s) => s.delete(id)).catch(() => {});
+  }
+}
+
+  return { FONT_FILES, isFontFile, Fonts };
+})();
+
 // ── src/tools/sessions.js
 $["src/tools/sessions.js"] = (() => {
   const { celAt, makeCel, trimCel, updateLayer, withCel } = $["src/core/state.js"];
@@ -4805,6 +4908,7 @@ $["src/tools/sessions.js"] = (() => {
   const { makeSelection } = $["src/core/selection.js"];
   const { clamp, onNextFrame, rect, rectUnion } = $["src/core/util.js"];
   const { editableTargets } = $["src/tools/move.js"];
+  const { isFontFile } = $["src/io/fonts.js"];
 // 확정하거나 취소할 때까지 이어지는 작업: 변형, 텍스트 입력
 
 
@@ -5129,7 +5233,22 @@ class TextSession {
     // 누른 곳이 첫 줄의 가운데 높이가 되게 한다(pos는 글자의 밑선).
     this.pos = [x, y + Math.round(this.o.size * 0.4)];
     this.cel = null;
-    this.offColor = app.on('color', () => this.render());
+    this.checkFont();
+    const offs = [
+      app.on('color', () => this.render()),
+      app.on('fonts', () => {
+        this.checkFont();
+        this.render();
+        app.emit('session');
+      }),
+    ];
+    this.off = () => offs.forEach((off) => off());
+  }
+
+  /** 넣었던 글꼴 파일이 없어졌으면 처음 글꼴로 돌아간다. */
+  checkFont() {
+    const { fonts } = this.app;
+    if (isFontFile(this.o.font) && !fonts.loading && !fonts.has(this.o.font)) this.o = { ...this.o, font: TEXT_DEFAULTS.font };
   }
 
   set(patch) {
@@ -5140,6 +5259,10 @@ class TextSession {
     }
     this.render();
     this.app.emit('session');
+  }
+
+  setFont(font) {
+    this.set({ font });
   }
 
   /** 글자를 안티에일리어싱 없이 픽셀로 바꾼다. */
@@ -5161,18 +5284,23 @@ class TextSession {
     setup();
     const pad = Math.ceil(size / 2);
     const step = Math.max(1, Math.round((size * line) / 100));
-    const width = Math.ceil(Math.max(...lines.map((t) => g.measureText(t).width))) + pad * 2;
-    const height = step * lines.length + size + pad;
+    // 글꼴에 따라 글자가 제 칸 밖으로 나가기도 하므로, 실제로 칠해지는 만큼 자리를 둔다.
+    const boxes = lines.map((t) => g.measureText(t));
+    const most = (key, least) => Math.max(least, ...boxes.map((b) => Math.ceil(b[key] ?? 0) + 1));
+    const left = most('actualBoundingBoxLeft', pad);
+    const top = most('actualBoundingBoxAscent', size);
+    const width = left + Math.max(most('width', 0), most('actualBoundingBoxRight', 0)) + pad;
+    const height = top + step * (lines.length - 1) + most('actualBoundingBoxDescent', step) + pad;
     canvas.width = clamp(width, 1, 4096);
     canvas.height = clamp(height, 1, 4096);
     g = canvas.getContext('2d', { willReadFrequently: true });
     setup();
-    lines.forEach((t, i) => g.fillText(t, pad, size + i * step));
+    lines.forEach((t, i) => g.fillText(t, left, top + i * step));
     const data = g.getImageData(0, 0, canvas.width, canvas.height).data;
     const px = new Uint32Array(canvas.width * canvas.height);
     const color = this.app.paintColor || this.app.subColor;
     for (let i = 0; i < px.length; i++) if (data[i * 4 + 3] >= threshold) px[i] = color;
-    return trimCel(makeCel(this.pos[0] - pad, this.pos[1] - size, canvas.width, canvas.height, px));
+    return trimCel(makeCel(this.pos[0] - left, this.pos[1] - top, canvas.width, canvas.height, px));
   }
 
   build() {
@@ -5203,7 +5331,7 @@ class TextSession {
   }
 
   close() {
-    this.offColor();
+    this.off();
     this.app.endSession(this);
   }
 
@@ -9348,6 +9476,7 @@ $["src/commands/file.js"] = (() => {
   const { loadAseprite } = $["src/io/aseprite.js"];
   const { buildSheet, sheetJson, sliceSheet, upscale } = $["src/io/sheet.js"];
   const { readFrames, readImage, stateFromFrames } = $["src/io/image.js"];
+  const { FONT_FILES } = $["src/io/fonts.js"];
   const { SaveBlocked, pickFiles, saveFile } = $["src/io/platform.js"];
   const { confirmDialog, openDialog } = $["src/ui/dialog.js"];
   const { h } = $["src/ui/dom.js"];
@@ -9401,6 +9530,15 @@ function fileCommands(app) {
     return doc;
   };
 
+  /** 글꼴을 목록에 넣고 바로 그 글꼴로 바꾼다. 글자를 쓰는 중이면 쓰던 글자도 바뀐다. */
+  const addFont = async (file) => {
+    const name = file.name.replace(/\.[^.]+$/, '');
+    const { id, kept } = await app.fonts.add(name, await file.arrayBuffer());
+    if (app.session?.setFont) app.session.setFont(id);
+    else app.updateSettings({ text: { ...app.settings.text, font: id } });
+    app.toast(kept ? `텍스트 글꼴을 ‘${name}’(으)로 바꿨습니다.` : `텍스트 글꼴을 ‘${name}’(으)로 바꿨습니다. 저장 공간이 모자라 다음에 열 때는 다시 추가해야 합니다.`);
+  };
+
   app.openFile = (file, handle = null) =>
     guard(`‘${file.name}’을(를) 열지 못했습니다`, async () => {
       const ext = extOf(file.name);
@@ -9408,6 +9546,10 @@ function fileCommands(app) {
       if (PALETTES.includes(ext)) {
         app.addSet(parsePalette(file.name, new Uint8Array(await file.arrayBuffer())));
         app.layout.show('colorset');
+        return null;
+      }
+      if (FONT_FILES.includes(ext)) {
+        await addFont(file);
         return null;
       }
       let doc;
@@ -9628,7 +9770,7 @@ function fileCommands(app) {
     {
       id: 'file-open', label: '열기…', icon: 'open', key: 'Ctrl+KeyO', global: true, whileTyping: true,
       run: async () => {
-        for (const { file, handle } of await pickFiles({ accept: [...DOCS, ...PALETTES], description: '그림과 프로젝트' })) await app.openFile(file, handle);
+        for (const { file, handle } of await pickFiles({ accept: [...DOCS, ...PALETTES, ...FONT_FILES], description: '그림과 프로젝트' })) await app.openFile(file, handle);
       },
     },
     { id: 'sample', label: '예제 그림 열기', icon: 'film', global: true, run: () => app.addDoc(new Doc(slimeState(), { name: '통통 슬라임', label: '예제' })) },
@@ -9657,6 +9799,12 @@ function fileCommands(app) {
           const state = { ...base, frames: base.frames.map((f) => ({ ...f, ms: o.ms })), layers: [{ ...base.layers[0], cels: cels.map((c) => (c.w ? c : null)) }] };
           app.addDoc(new Doc(state, { name: baseName(picked.file.name), label: '시트 가져오기' }));
         });
+      },
+    },
+    {
+      id: 'font-add', label: '텍스트 글꼴 파일…', icon: 'text', global: true, session: 'keep',
+      run: async () => {
+        for (const { file } of await pickFiles({ accept: FONT_FILES, description: '글꼴' })) await app.openFile(file);
       },
     },
     exporter('export', '내보내기…', null, { icon: 'export', key: 'Ctrl+Shift+KeyX' }),
@@ -12495,7 +12643,7 @@ $["src/ui/menus.js"] = (() => {
 const MENUS = [
   ['파일', [
     'file-new', 'file-open', 'file-recover', null, 'file-close', 'file-save', 'file-save-as', null,
-    ['가져오기', ['import-image', 'import-sheet']],
+    ['가져오기', ['import-image', 'import-sheet', null, 'font-add']],
     ['내보내기', ['export-png', 'export-gif', 'export-apng', 'export-sheet', 'export-frames']],
     null, 'settings', 'shortcut-settings',
   ]],
@@ -14509,6 +14657,7 @@ $["src/ui/palettes/toolprop.js"] = (() => {
   const { checkbox, fill, h, iconButton, iconChoice, numberInput, select, setOn, slider } = $["src/ui/dom.js"];
   const { PARAMS } = $["src/tools/defs.js"];
   const { TEXT_FONTS, TextSession, TransformSession } = $["src/tools/sessions.js"];
+  const { isFontFile } = $["src/io/fonts.js"];
   const { drawStrokePreview, hasStroke } = $["src/ui/stroke-preview.js"];
   const { inkColor } = $["src/ui/palettes/subtool.js"];
 // 도구 속성 팔레트. 변형이나 텍스트처럼 확정이 필요한 작업 중에는 그 설정을 보여 준다.
@@ -14596,10 +14745,30 @@ function transformPanel(app, s) {
 }
 
 function textPanel(app, s) {
-  const fonts = TEXT_FONTS.includes(s.o.font) ? TEXT_FONTS : [s.o.font, ...TEXT_FONTS];
+  const { fonts } = app;
+  /** 넣은 글꼴을 위에, 컴퓨터의 글꼴을 아래에 둔다. */
+  const options = () => {
+    const own = fonts.list.map(({ id, name }) => ({ id, name }));
+    const { font } = s.o;
+    if (!fonts.has(font) && !TEXT_FONTS.includes(font)) own.unshift({ id: font, name: isFontFile(font) ? '글꼴을 불러오는 중…' : font });
+    return [...own, own.length ? null : undefined, ...TEXT_FONTS.map((f) => ({ id: f, name: f }))].filter((o) => o !== undefined);
+  };
+  const pick = select({ label: '글꼴', value: s.o.font, options: options(), onChange: (font) => s.set({ font }) });
+  const drop = iconButton('trash', '이 글꼴을 목록에서 빼기', () => {
+    const { name } = fonts.list.find((f) => f.id === s.o.font);
+    fonts.remove(s.o.font);
+    app.toast(`‘${name}’ 글꼴을 목록에서 뺐습니다. 글꼴 파일은 그대로 있습니다.`);
+  });
+  const update = () => {
+    pick.build(options());
+    pick.set(s.o.font);
+    drop.disabled = !fonts.has(s.o.font);
+  };
+  update();
   const el = h(
     'div.fields',
-    h('div.field', h('span.label', '글꼴'), select({ label: '글꼴', value: s.o.font, options: fonts.map((f) => ({ id: f, name: f })), onChange: (font) => s.set({ font }) }).el),
+    h('div.field', h('span.label', '글꼴'), pick.el),
+    h('div.field', h('button.btn.small.wide', { type: 'button', title: '.ttf .otf .woff .woff2', onclick: () => app.run('font-add') }, '글꼴 파일 추가…'), drop),
     slider({ label: '크기', value: s.o.size, min: 6, max: 96, onInput: (size) => s.set({ size }) }).el,
     checkbox({ label: '굵게', value: s.o.bold, onChange: (bold) => s.set({ bold }) }).el,
     checkbox({ label: '기울임', value: s.o.italic, onChange: (italic) => s.set({ italic }) }).el,
@@ -14608,7 +14777,7 @@ function textPanel(app, s) {
     slider({ label: '줄 간격', value: s.o.line, min: 80, max: 250, onInput: (line) => s.set({ line }) }).el,
     h('p.note', '캔버스 위 입력 칸에 글자를 쓰고, 글자를 끌어 자리를 옮깁니다. 색은 그리기 색을 따릅니다.'),
   );
-  return { el, update() {} };
+  return { el, update };
 }
 
 function toolpropPalette(app) {
@@ -14971,6 +15140,7 @@ $["src/main.js"] = (() => {
   const { selectCommands } = $["src/commands/select.js"];
   const { viewCommands } = $["src/commands/view.js"];
   const { Autosave } = $["src/io/autosave.js"];
+  const { Fonts } = $["src/io/fonts.js"];
   const { prepareSaving } = $["src/io/platform.js"];
   const { CanvasView } = $["src/ui/canvas-view.js"];
   const { commandBar, docTabs, launcher, statusBar, welcome } = $["src/ui/chrome.js"];
@@ -15057,6 +15227,7 @@ function stepSize(dir) {
 
 // ── 화면 ─────────────────────────────────────────────────────────
 
+app.fonts = new Fonts(app);
 const view = new CanvasView(app);
 const viewport = h('div.stage', view.el, launcher(app), welcome(app));
 const palettes = Object.fromEntries(
